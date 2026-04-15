@@ -45,9 +45,11 @@ async def send_alert(maker_id : str, direction : str):
 
     try:
         async with Client(broker, timeout=3) as client:
+            print(f"✅ Broker connected: {broker}")
             await client.publish(topic, payload=direction)
         return {"status": "success", "topic": topic, "message": direction}
     except MqttError as e:
+        print(f"❌ Broker connect fail: {e}")
         return {"status": "fail", "error": str(e)}
 
 
