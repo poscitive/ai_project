@@ -13,7 +13,10 @@ from .mqtt import MQTTHandler
 from .s3 import upload_file
 from .schemas import MakerCreate, MakerResponse, IncidentLogCreate, IncidentLogResponse, AlertSend, ReportResponse
 from .report import generate_daily_report
+from .camera import camera_stream
 import os
+import cv2
+from fastapi.responses import StreamingResponse
 
 
 async def mqtt_consumer(queue: asyncio.Queue):
@@ -41,11 +44,16 @@ async def lifespan(app: FastAPI):
     producer_task = asyncio.create_task(handler.run())
     consumer_task = asyncio.create_task(mqtt_consumer(queue))
 
+    # 카메라 스트림 시작
+    if camera_stream.rtsp_url:
+        camera_stream.start()
+
     try:
         yield
     finally:
         producer_task.cancel()
         consumer_task.cancel()
+        camera_stream.stop()
 
 
 app = FastAPI(lifespan=lifespan)
@@ -210,6 +218,32 @@ async def get_report_html(report_id: int):
 </body>
 </html>"""
     return HTMLResponse(content=page)
+
+
+# ── Camera Stream ─────────────────────────────────────────────────────
+
+def _generate_mjpeg():
+    """프레임을 JPEG로 인코딩해서 MJPEG 바운더리 형식으로 yield"""
+    while True:
+        ret, frame = camera_stream.read()
+        if not ret or frame is None:
+            continue
+        _, jpeg = cv2.imencode(".jpg", frame)
+        yield (
+            b"--frame\r\n"
+            b"Content-Type: image/jpeg\r\n\r\n" + jpeg.tobytes() + b"\r\n"
+        )
+
+
+@app.get("/camera/stream")
+async def stream_camera():
+    """브라우저에서 <img src="/camera/stream"> 으로 실시간 영상 확인"""
+    if not camera_stream.is_opened():
+        raise HTTPException(status_code=503, detail="카메라가 연결되어 있지 않습니다")
+    return StreamingResponse(
+        _generate_mjpeg(),
+        media_type="multipart/x-mixed-replace; boundary=frame",
+    )
 
 
 if __name__ == "__main__":
