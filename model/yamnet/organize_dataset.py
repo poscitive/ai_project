@@ -1,4 +1,5 @@
-"""데이터셋 최종 정리 스크립트.
+"""
+데이터셋 최종 정리 스크립트.
 
 구조를 다음과 같이 이진 분류용으로 정리:
 
@@ -16,7 +17,6 @@
 import os
 import shutil
 import glob
-
 from pydub import AudioSegment
 
 DATASET_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dataset")
