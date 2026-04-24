@@ -32,12 +32,27 @@ os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = (
 import cv2
 from dotenv import load_dotenv
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+_THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _THIS_DIR)
+# project root — server.safety 등을 위해
+sys.path.insert(0, os.path.abspath(os.path.join(_THIS_DIR, "..", "..")))
 
 from ultralytics import YOLO  # noqa: E402
 
 from calibrate_homography import run_calibration  # noqa: E402
 from world_mapper import pixel_to_world  # noqa: E402
+from server.safety.tracking_state import TrackingState  # noqa: E402
+
+# 충돌 예측 모델 (없으면 alerts 비활성화)
+try:
+    from server.safety.collision_matrix import get_predictor  # noqa: E402
+    _collision_predictor = get_predictor()
+    print("[init] 충돌 예측 모델 로드 완료")
+except Exception as e:
+    _collision_predictor = None
+    print(f"[init] 충돌 예측 모델 비활성화: {e}")
+
+ALERT_THRESHOLD = 0.5
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -61,6 +76,25 @@ if _best_path and os.path.exists(_best_path):
     print(f"[init] 클래스: {custom_model_names}")
 else:
     print("[init] 커스텀 모델 경로 없음 — person 감지만 수행")
+
+
+# 프레임 간 위치 이력 → velocity 계산 (프로세스당 1개)
+_tracking_state = TrackingState(stale_threshold_sec=1.0)
+
+
+def _compute_velocity(cam_id: str, type_name: str, track_id, world_x: float, world_y: float, ts: float):
+    """TrackingState 조회 후 velocity/speed dict (또는 None 채운 dict) 반환."""
+    if track_id is None:
+        return {"velocity": None, "speed": None}
+    key = f"{cam_id}_{type_name}_{track_id}"
+    vel = _tracking_state.update(key, world_x, world_y, ts)
+    if vel is None:
+        return {"velocity": None, "speed": None}
+    vx, vy = vel
+    return {
+        "velocity": {"vx": round(vx, 3), "vy": round(vy, 3)},
+        "speed": round((vx ** 2 + vy ** 2) ** 0.5, 3),
+    }
 
 
 # ── Step 3~4: YOLO + 발 픽셀 + 월드 변환 ────────────────────────────────
@@ -94,12 +128,12 @@ def extract_detections_with_world(frame, cam_id: str) -> list[dict]:
             if pose_results[0].keypoints.conf is not None:
                 kpts_conf = pose_results[0].keypoints.conf.cpu().numpy()  # (N, 17)
 
+        now = time.time()
         for i, (box, tid) in enumerate(zip(xyxy, ids_arr)):
-            x1, y1, x2, y2 = [float(v) for v in box]
+            x1, _y1, x2, y2 = [float(v) for v in box]
 
-            # 발목 키포인트 선호
+            # 발목 키포인트 선호 (양발 중점 → 한쪽 → bbox 하단 중앙 순)
             foot_x, foot_y = None, None
-            foot_source = "bbox_bottom"
             if kpts_xy is not None and i < len(kpts_xy):
                 la = kpts_xy[i, LEFT_ANKLE]
                 ra = kpts_xy[i, RIGHT_ANKLE]
@@ -112,52 +146,59 @@ def extract_detections_with_world(frame, cam_id: str) -> list[dict]:
                 if la_ok and ra_ok:
                     foot_x = (la[0] + ra[0]) / 2
                     foot_y = (la[1] + ra[1]) / 2
-                    foot_source = "ankles_mid"
                 elif la_ok:
                     foot_x, foot_y = float(la[0]), float(la[1])
-                    foot_source = "left_ankle"
                 elif ra_ok:
                     foot_x, foot_y = float(ra[0]), float(ra[1])
-                    foot_source = "right_ankle"
 
-            # 폴백: bbox 하단 중앙
             if foot_x is None:
                 foot_x = (x1 + x2) / 2
                 foot_y = y2
 
             wx, wy = pixel_to_world(foot_x, foot_y, cam_id)
+            vel = _compute_velocity(cam_id, "worker", tid, wx, wy, now)
             detections.append({
                 "type": "worker",
                 "track_id": tid,
-                "bbox_px": [x1, y1, x2, y2],
                 "foot_px": [float(foot_x), float(foot_y)],
-                "foot_source": foot_source,
                 "world": {"x": round(wx, 3), "y": round(wy, 3)},
+                **vel,
             })
 
     # (b) 커스텀 모델 감지 (forklift, box_1, box_2 등)
+    #     track() 로 ID 할당받아 프레임 간 velocity 추적 가능하게 함.
     if custom_model is not None:
-        results = custom_model(frame, conf=0.5, verbose=False)
-        for box in results[0].boxes:
-            x1, y1, x2, y2 = [float(v) for v in box.xyxy[0]]
-            cls_id = int(box.cls[0])
-            cls_name = custom_model_names.get(cls_id, f"cls_{cls_id}")
-            foot_x = (x1 + x2) / 2
-            foot_y = y2
-            wx, wy = pixel_to_world(foot_x, foot_y, cam_id)
-            detections.append({
-                "type": cls_name,
-                "track_id": None,
-                "bbox_px": [x1, y1, x2, y2],
-                "foot_px": [foot_x, foot_y],
-                "world": {"x": round(wx, 3), "y": round(wy, 3)},
-            })
+        now = time.time()
+        results = custom_model.track(frame, conf=0.5, persist=True, verbose=False)
+        r0 = results[0]
+        if r0.boxes is not None:
+            ids_cm = r0.boxes.id
+            ids_cm_arr = (
+                ids_cm.cpu().numpy().astype(int).tolist()
+                if ids_cm is not None else [None] * len(r0.boxes)
+            )
+            for box, tid in zip(r0.boxes, ids_cm_arr):
+                x1, _y1, x2, y2 = [float(v) for v in box.xyxy[0]]
+                cls_id = int(box.cls[0])
+                cls_name = custom_model_names.get(cls_id, f"cls_{cls_id}")
+                foot_x = (x1 + x2) / 2
+                foot_y = y2
+                wx, wy = pixel_to_world(foot_x, foot_y, cam_id)
+                vel = _compute_velocity(cam_id, cls_name, tid, wx, wy, now)
+                detections.append({
+                    "type": cls_name,
+                    "track_id": tid,
+                    "foot_px": [float(foot_x), float(foot_y)],
+                    "world": {"x": round(wx, 3), "y": round(wy, 3)},
+                    **vel,
+                })
 
     return detections
 
 
-def draw_annotated(frame, detections: list[dict]):
-    """bbox + 발 점 + 월드 좌표 라벨 오버레이."""
+def draw_annotated(frame, detections: list[dict], at_risk: set | None = None):
+    """발 점 + 타입/월드좌표 라벨. at_risk 에 속한 index 는 빨간 큰 링으로 하이라이트."""
+    at_risk = at_risk or set()
     out = frame.copy()
     colors = {
         "worker": (0, 255, 255),   # 노랑 (BGR)
@@ -165,18 +206,21 @@ def draw_annotated(frame, detections: list[dict]):
         "box_1": (0, 200, 0),      # 초록
         "box_2": (255, 0, 200),    # 자주
     }
-    for d in detections:
-        x1, y1, x2, y2 = [int(v) for v in d["bbox_px"]]
+    for idx, d in enumerate(detections):
         fx, fy = [int(v) for v in d["foot_px"]]
         c = colors.get(d["type"], (200, 200, 200))
-        cv2.rectangle(out, (x1, y1), (x2, y2), c, 2)
+        # 위험 객체: 펄싱 느낌의 빨간 링
+        if idx in at_risk:
+            cv2.circle(out, (fx, fy), 26, (0, 0, 255), 3)
+            cv2.circle(out, (fx, fy), 32, (0, 0, 255), 1)
         cv2.circle(out, (fx, fy), 10, (0, 0, 255), -1)
         cv2.circle(out, (fx, fy), 14, (255, 255, 255), 2)
         wx, wy = d["world"]["x"], d["world"]["y"]
-        label = f'{d["type"]} ({wx:.2f}, {wy:.2f})m'
-        cv2.putText(out, label, (x1, max(25, y1 - 10)),
+        risk_mark = " ⚠" if idx in at_risk else ""
+        label = f'{d["type"]}{risk_mark} ({wx:.2f}, {wy:.2f})m'
+        cv2.putText(out, label, (fx + 16, fy),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 0), 4)
-        cv2.putText(out, label, (x1, max(25, y1 - 10)),
+        cv2.putText(out, label, (fx + 16, fy),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.7, c, 2)
     return out
 
@@ -345,18 +389,46 @@ def run_live(show: bool = True, interactive: bool = True) -> None:
             d1 = extract_detections_with_world(f1, "cam1") if ret1 and f1 is not None else []
             d2 = extract_detections_with_world(f2, "cam2") if ret2 and f2 is not None else []
 
+            # ─── 오디오 퓨전: 임시 비활성화 ─────────────────────────────
+            # 모델은 17피처로 학습돼 audio_anomaly 슬롯을 요구함.
+            # 지금은 0.0 placeholder 주입 (모델이 "오디오 조용함"으로 해석).
+            # 재활성화:
+            #   from model.yamnet import YamnetDetector
+            #   current_audio_anomaly = yamnet.get_latest_score()
+            current_audio_anomaly = 0.0  # DISABLED
+            # ────────────────────────────────────────────────────────────
+            if _collision_predictor is not None:
+                alerts_1 = _collision_predictor.predict_alerts(
+                    d1, ALERT_THRESHOLD, audio_anomaly=current_audio_anomaly
+                )
+                alerts_2 = _collision_predictor.predict_alerts(
+                    d2, ALERT_THRESHOLD, audio_anomaly=current_audio_anomaly
+                )
+            else:
+                alerts_1, alerts_2 = [], []
+
             payload = {
                 "timestamp": datetime.now().isoformat(timespec="milliseconds"),
                 "cam1": d1,
                 "cam2": d2,
+                "alerts_cam1": alerts_1,
+                "alerts_cam2": alerts_2,
             }
             print(json.dumps(payload, ensure_ascii=False))
 
             if show:
+                at_risk_1 = {a["i"] for a in alerts_1} | {a["j"] for a in alerts_1}
+                at_risk_2 = {a["i"] for a in alerts_2} | {a["j"] for a in alerts_2}
                 if ret1 and f1 is not None:
-                    cv2.imshow("cam1", cv2.resize(draw_annotated(f1, d1), (800, 600)))
+                    cv2.imshow(
+                        "cam1",
+                        cv2.resize(draw_annotated(f1, d1, at_risk=at_risk_1), (800, 600)),
+                    )
                 if ret2 and f2 is not None:
-                    cv2.imshow("cam2", cv2.resize(draw_annotated(f2, d2), (800, 600)))
+                    cv2.imshow(
+                        "cam2",
+                        cv2.resize(draw_annotated(f2, d2, at_risk=at_risk_2), (800, 600)),
+                    )
                 if cv2.waitKey(1) & 0xFF == 27:
                     break
     finally:
