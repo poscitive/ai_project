@@ -178,11 +178,11 @@ def extract_detections_with_world(frame, cam_id: str) -> list[dict]:
                 if ids_cm is not None else [None] * len(r0.boxes)
             )
             for box, tid in zip(r0.boxes, ids_cm_arr):
-                x1, _y1, x2, y2 = [float(v) for v in box.xyxy[0]]
+                x1, y1, x2, y2 = [float(v) for v in box.xyxy[0]]
                 cls_id = int(box.cls[0])
                 cls_name = custom_model_names.get(cls_id, f"cls_{cls_id}")
                 foot_x = (x1 + x2) / 2
-                foot_y = y2
+                foot_y = (y1 + y2) / 2
                 wx, wy = pixel_to_world(foot_x, foot_y, cam_id)
                 vel = _compute_velocity(cam_id, cls_name, tid, wx, wy, now)
                 detections.append({
