@@ -28,13 +28,13 @@ from features import compute_pair_features  # noqa: E402
 
 
 # ── 시뮬레이션 설정 ────────────────────────────────────────────────────
-# 월드 좌표 = 그리드 단위 (1 unit = 20cm 물리). 기존 meter 기반 상수 × 5.
-SCENE_HALF = 20.0         # [-20, +20] units (= ±4m) → 40×40 units
-MAX_PAIR_DIST = 30.0      # 6m = 30 units
-HORIZON_SEC = 2.0         # 시간 스케일 무관
-COLLISION_RADIUS = 5.0    # 1m = 5 units
-SIM_DT = 0.05             # 시간 스케일 무관
-VEL_NOISE_STD = 0.5       # 0.1 m/s = 0.5 units/s
+# 실환경 배포: 1 unit = 1m (world_markers.json 의 grid 좌표가 직접 m 를 의미).
+SCENE_HALF = 10.0         # [-10, +10] m → 20×20 m (공장 범위 적정)
+MAX_PAIR_DIST = 6.0       # 6m 이내 페어만 유의미 (학습 효율)
+HORIZON_SEC = 2.0
+COLLISION_RADIUS = 1.0    # 1m (안전 버퍼)
+SIM_DT = 0.05
+VEL_NOISE_STD = 0.1       # 0.1 m/s
 
 # 오디오 이상치(audio_anomaly) 분포 — 라벨과 상관은 있지만 완전하진 않게.
 # danger 상황이어도 간혹 조용(silent danger), 안전 상황이어도 간혹 시끄러움(noisy normal).
@@ -44,15 +44,12 @@ VEL_NOISE_STD = 0.5       # 0.1 m/s = 0.5 units/s
 # 10% 샘플은 "신호 전환"(silent danger / noisy normal) 로 노이즈 주입 → 모델이 절대 맹신 못하게.
 AUDIO_FLIP_RATE = 0.10
 
-# 타입별 속도 (최소, 최대) units/s — 1 unit = 20cm 기준 (meter 값 × 5).
-#   worker  0~7.5 units/s = 0~1.5 m/s
-#   forklift 0~15 units/s = 0~3.0 m/s
-#   box    0~1.5 units/s = 0~0.3 m/s
+# 타입별 속도 (최소, 최대) m/s — 실세계 범위.
 SPEED_RANGES = {
-    "worker": (0.0, 7.5),
-    "forklift": (0.0, 15.0),
-    "box_1": (0.0, 1.5),
-    "box_2": (0.0, 1.5),
+    "worker": (0.0, 1.5),
+    "forklift": (0.0, 3.0),
+    "box_1": (0.0, 0.3),
+    "box_2": (0.0, 0.3),
 }
 TYPE_NAMES = list(SPEED_RANGES.keys())
 
