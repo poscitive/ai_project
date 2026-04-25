@@ -41,7 +41,7 @@ def load_calibration(cam_id: str) -> np.ndarray:
         raise FileNotFoundError(
             f"{path} 없음. 먼저 calibrate_homography.py 를 실행하세요."
         )
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         data = json.load(f)
     return np.asarray(data["homography"], dtype=np.float64)
 

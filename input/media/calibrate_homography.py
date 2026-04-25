@@ -33,14 +33,14 @@ def load_world_markers() -> dict[int, tuple[float, float]]:
     """world_markers.json → {marker_id: (world_x, world_y)} 딕셔너리.
 
     월드 좌표는 JSON 에 기입된 값을 **그대로** 반환 (단위 변환 없음).
-    현재 규약: 1 unit = 20cm 그리드.
+    현재 규약: 1 unit = 1m 그리드.
     """
     path = CALIBRATION_DIR / "world_markers.json"
     if not path.exists():
         raise FileNotFoundError(
             f"{path} 없음. 바닥 마커의 월드 좌표를 먼저 기입하세요."
         )
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         data = json.load(f)
     return {m["id"]: (float(m["world_x"]), float(m["world_y"])) for m in data["markers"]}
 
@@ -138,7 +138,7 @@ def run_calibration(cam_id: str, image_path: Path) -> Path:
         "homography": H.tolist(),
     }
     out_path = CALIBRATION_DIR / f"{cam_id}_homography.json"
-    with open(out_path, "w") as f:
+    with open(out_path, "w", encoding="utf-8") as f:
         json.dump(output, f, indent=2, ensure_ascii=False)
     print(f"  ✓ 저장: {out_path}")
     return out_path

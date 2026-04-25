@@ -31,7 +31,7 @@ def load_homography(cam_id: str) -> np.ndarray:
             f"--cam {cam_id} --image <snapshot>"
         )
 
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         data = json.load(f)
     H = np.asarray(data["homography"], dtype=np.float64)
     _H_CACHE[cam_id] = H
