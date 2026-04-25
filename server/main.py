@@ -16,6 +16,7 @@ from .database.store.service import USB_BASE_PATH
 from .schemas import MakerCreate, MakerResponse, IncidentLogCreate, IncidentLogResponse, AlertSend, ReportResponse
 from .report import generate_daily_report
 from input.audio import esp32_audio_router
+from .test_api import router as test_router
 # 카메라 API 필요 시 아래 주석 해제
 # import sys; sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "input", "media"))
 # from camera import camera_manager
@@ -92,6 +93,9 @@ app.add_middleware(
 
 # ESP32-S3-WROOM-1 오디오 입력 WebSocket  (/ws/audio)
 app.include_router(esp32_audio_router)
+
+# 테스트/디버그 라우터 (/test/detect-direction, /test/detect-aruco, ...)
+app.include_router(test_router)
 
 
 @app.get("/")
